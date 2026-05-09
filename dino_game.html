@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>小恐龙跳跃游戏</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #f7f7f7;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    font-family: 'Courier New', monospace;
+    user-select: none;
+    overflow: hidden;
+  }
+  .game-container {
+    position: relative;
+    border: 2px solid #535353;
+    border-radius: 4px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+  }
+  canvas {
+    display: block;
+    background: #fff;
+  }
+  .info {
+    position: absolute;
+    top: 10px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    color: #535353;
+    font-size: 14px;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div class="game-container">
+  <canvas id="game"></canvas>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Canvas size
+const W = 800;
+const H = 300;
+canvas.width = W;
+canvas.height = H;
+
+// Ground
+const GROUND_Y = 260;
+const GRAVITY = 0.6;
+const INITIAL_SPEED = 3;
+
+// Game state
+let score = 0;
+let highScore = parseInt(localStorage.getItem('dinoHighScore')) || 0;
+let gameSpeed = INITIAL_SPEED;
+let gameOver = false;
+let gameStarted = false;
+let frameCount = 0;
+
+// Dino
+const dino = {
+  x: 80,
+  y: GROUND_Y,
+  width: 44,
+  height: 48,
+  vy: 0,
+  jumping: false,
+  ducking: false,
+  normalHeight: 48,
+  duckHeight: 30,
+  legFrame: 0,
+  legTimer: 0,
+
+  get height() { return this.ducking ? this.duckHeight : this.normalHeight; },
+  get bottomY() { return this.y; },
+  get topY() { return this.y - this.height; }
+};
+
+// Obstacles
+let obstacles = [];
+const MIN_GAP = 300;
+
+// Clouds
+let clouds = [];
+
+// Particles (for ground effect)
+let particles = [];
+
+// Input
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    e.preventDefault();
+    if (gameOver) { restart(); return; }
+    if (!gameStarted) { gameStarted = true; return; }
+    jump();
+  }
+  if (e.code === 'ArrowDown') {
+    e.preventDefault();
+    dino.ducking = true;
+  }
+});
+document.addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (e.code === 'ArrowDown') dino.ducking = false;
+});
+
+// Touch support
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (gameOver) { restart(); return; }
+  if (!gameStarted) { gameStarted = true; return; }
+  jump();
+});
+
+function jump() {
+  if (dino.y >= GROUND_Y) {
+    dino.vy = -12;
+    dino.jumping = true;
+  }
+}
+
+function restart() {
+  score = 0;
+  gameSpeed = INITIAL_SPEED;
+  gameOver = false;
+  gameStarted = true;
+  frameCount = 0;
+  obstacles = [];
+  clouds = [];
+  particles = [];
+  dino.y = GROUND_Y;
+  dino.vy = 0;
+  dino.jumping = false;
+  dino.ducking = false;
+}
+
+function spawnObstacle() {
+  const types = ['smallCactus', 'bigCactus', 'pterodactyl'];
+  // Pterodactyl only after score 200
+  const available = score < 200 ? types.slice(0, 2) : types;
+  const type = available[Math.floor(Math.random() * available.length)];
+
+  let w, h, yOffset;
+  if (type === 'smallCactus') {
+    w = 20; h = 40; yOffset = 0;
+  } else if (type === 'bigCactus') {
+    w = 26; h = 50; yOffset = -2;
+  } else {
+    w = 42; h = 30; yOffset = Math.random() < 0.5 ? 0 : -30;
+  }
+
+  obstacles.push({
+    x: W + w,
+    y: GROUND_Y - yOffset,
+    width: w,
+    height: h,
+    type: type
+  });
+}
+
+function spawnCloud() {
+  clouds.push({
+    x: W + 40,
+    y: 40 + Math.random() * 60,
+    width: 60 + Math.random() * 40,
+    height: 20 + Math.random() * 10,
+    speed: 1 + Math.random() * 2
+  });
+}
+
+// --- Drawing ---
+
+function drawGround() {
+  // Ground line
+  ctx.strokeStyle = '#535353';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y + 1);
+  ctx.lineTo(W, GROUND_Y + 1);
+  ctx.stroke();
+
+  // Dashed ground detail
+  ctx.strokeStyle = '#535353';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([12, 8]);
+  ctx.lineDashOffset = -frameCount * gameSpeed;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y + 3);
+  ctx.lineTo(W, GROUND_Y + 3);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Particles on ground
+  ctx.fillStyle = '#a0a0a0';
+  for (const p of particles) {
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+}
+
+function drawDino() {
+  const x = dino.x;
+  const topY = dino.y - dino.height;
+  const h = dino.height;
+
+  ctx.fillStyle = '#535353';
+
+  if (dino.ducking && dino.y >= GROUND_Y) {
+    // Ducking shape - wide and flat
+    ctx.fillRect(x - 8, topY + 10, dino.width + 16, h - 14);
+    ctx.fillRect(x - 14, topY + 16, 10, 8);
+    // Eye
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(x + 24, topY + 14, 6, 6);
+  } else {
+    // Body
+    ctx.fillRect(x, topY + 14, dino.width, h - 20);
+    // Head
+    ctx.fillRect(x + 18, topY, 24, 20);
+    // Eye
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(x + 34, topY + 4, 6, 6);
+    // Mouth
+    ctx.fillStyle = '#535353';
+    ctx.fillRect(x + 42, topY + 14, 10, 3);
+
+    // Tail
+    ctx.fillRect(x - 14, topY + 18, 14, 8);
+    ctx.fillRect(x - 18, topY + 10, 4, 8);
+
+    // Legs
+    dino.legTimer += gameSpeed * 0.3;
+    if (!dino.jumping) {
+      if (Math.floor(dino.legTimer) % 2 === 0) {
+        ctx.fillRect(x + 4, topY + h - 14, 8, 14);
+        ctx.fillRect(x + 20, topY + h - 10, 8, 10);
+      } else {
+        ctx.fillRect(x + 4, topY + h - 10, 8, 10);
+        ctx.fillRect(x + 20, topY + h - 14, 8, 14);
+      }
+    } else {
+      ctx.fillRect(x + 4, topY + h - 8, 8, 8);
+      ctx.fillRect(x + 20, topY + h - 8, 8, 8);
+    }
+
+    // Arms (small)
+    ctx.fillRect(x + 2, topY + 18, 6, 4);
+  }
+}
+
+function drawObstacle(obs) {
+  ctx.fillStyle = '#535353';
+
+  if (obs.type === 'pterodactyl') {
+    // Wings
+    const wingPhase = Math.sin(frameCount * 0.2) * 6;
+    const topY = obs.y - obs.height;
+    ctx.fillRect(obs.x - 8, topY + 8, obs.width + 16, 6);
+    ctx.fillRect(obs.x + wingPhase, topY + 14, 16, 4);
+    ctx.fillRect(obs.x + wingPhase + 16, topY + 10, 16, 4);
+    // Beak
+    ctx.fillRect(obs.x + obs.width, topY + 4, 8, 3);
+  } else if (obs.type === 'bigCactus') {
+    const topY = obs.y - obs.height;
+    // Main trunk
+    ctx.fillRect(obs.x + 6, topY, 14, obs.height);
+    // Arms
+    ctx.fillRect(obs.x, topY + 10, 6, 8);
+    ctx.fillRect(obs.x + 20, topY + 16, 6, 8);
+    ctx.fillRect(obs.x, topY + 22, 6, 4);
+    ctx.fillRect(obs.x + 20, topY + 6, 6, 4);
+  } else {
+    // Small cactus
+    const topY = obs.y - obs.height;
+    ctx.fillRect(obs.x + 4, topY, 12, obs.height);
+    ctx.fillRect(obs.x, topY + 8, 4, 8);
+    ctx.fillRect(obs.x + 16, topY + 14, 4, 6);
+  }
+}
+
+function drawCloud(cloud) {
+  ctx.fillStyle = '#ddd';
+  ctx.beginPath();
+  ctx.ellipse(cloud.x, cloud.y, cloud.width / 2, cloud.height / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(cloud.x - cloud.width * 0.3, cloud.y + 4, cloud.width * 0.3, cloud.height * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(cloud.x + cloud.width * 0.3, cloud.y + 2, cloud.width * 0.3, cloud.height * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawScore() {
+  ctx.fillStyle = '#535353';
+  ctx.font = 'bold 18px "Courier New", monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(Math.floor(score), W - 20, 30);
+
+  if (highScore > 0) {
+    ctx.font = '14px "Courier New", monospace';
+    ctx.fillStyle = '#888';
+    ctx.fillText('HI ' + Math.floor(highScore), W - 20, 50);
+  }
+}
+
+function drawStartScreen() {
+  ctx.fillStyle = '#535353';
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('按 空格键 或 点击屏幕 开始', W / 2, H / 2 - 10);
+  ctx.font = '14px "Courier New", monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('↑ 跳跃  ↓ 蹲下', W / 2, H / 2 + 20);
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.fillRect(0, H / 2 - 40, W, 80);
+
+  ctx.fillStyle = '#535353';
+  ctx.font = 'bold 24px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 5);
+
+  ctx.font = '14px "Courier New", monospace';
+  ctx.fillStyle = '#888';
+  ctx.fillText('按 空格键 重新开始', W / 2, H / 2 + 25);
+}
+
+// --- Collision ---
+function checkCollision(dino, obs) {
+  const dx = 8; // Hitbox margin
+  const dy = 4;
+  const dTop = dino.y - dino.height + dy;
+  const dBottom = dino.y - dy;
+  const dLeft = dino.x + dx;
+  const dRight = dino.x + dino.width - dx;
+
+  const oTop = obs.y - obs.height;
+  const oBottom = obs.y;
+  const oLeft = obs.x + dx / 2;
+  const oRight = obs.x + obs.width - dx / 2;
+
+  return dRight > oLeft && dLeft < oRight && dBottom > oTop + 6 && dTop < oBottom - 4;
+}
+
+// --- Update ---
+function update() {
+  if (!gameStarted || gameOver) return;
+
+  frameCount++;
+  gameSpeed = INITIAL_SPEED + Math.floor(score / 100) * 0.5;
+  if (gameSpeed > 14) gameSpeed = 14;
+
+  // Score
+  score += gameSpeed * 0.1;
+
+  // Dino physics
+  dino.vy += GRAVITY;
+  dino.y += dino.vy;
+  if (dino.y >= GROUND_Y) {
+    dino.y = GROUND_Y;
+    dino.vy = 0;
+    dino.jumping = false;
+  }
+
+  // Spawn obstacles
+  const lastObs = obstacles.length > 0 ? obstacles[obstacles.length - 1] : null;
+  const d = Math.max(200, MIN_GAP - gameSpeed * 15);
+  const minGap = d + Math.random() * d*2;
+  if (!lastObs || lastObs.x < W - minGap) {
+    spawnObstacle();
+  }
+
+  // Move & remove obstacles
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    obstacles[i].x -= gameSpeed;
+    if (obstacles[i].x + obstacles[i].width < -50) {
+      obstacles.splice(i, 1);
+    }
+  }
+
+  // Collision
+  for (const obs of obstacles) {
+    if (checkCollision(dino, obs)) {
+      gameOver = true;
+      if (Math.floor(score) > highScore) {
+        highScore = Math.floor(score);
+        localStorage.setItem('dinoHighScore', highScore);
+      }
+      break;
+    }
+  }
+
+  // Clouds
+  if (frameCount % 200 < 1 && Math.random() < 0.3) spawnCloud();
+  for (let i = clouds.length - 1; i >= 0; i--) {
+    clouds[i].x -= clouds[i].speed;
+    if (clouds[i].x + clouds[i].width < -60) clouds.splice(i, 1);
+  }
+
+  // Ground particles
+  if (frameCount % 3 === 0) {
+    particles.push({
+      x: W,
+      y: GROUND_Y + 4 + Math.random() * 6,
+      size: 1 + Math.random() * 2
+    });
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    particles[i].x -= gameSpeed * 1.2;
+    if (particles[i].x < -5) particles.splice(i, 1);
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Clouds behind everything
+  for (const cloud of clouds) drawCloud(cloud);
+
+  // Ground
+  drawGround();
+
+  // Dino
+  drawDino();
+
+  // Obstacles
+  for (const obs of obstacles) drawObstacle(obs);
+
+  // Score
+  drawScore();
+
+  if (!gameStarted) drawStartScreen();
+  if (gameOver) drawGameOver();
+}
+
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
